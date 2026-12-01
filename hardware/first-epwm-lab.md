@@ -1,108 +1,130 @@
-# F28335 第一个 ePWM 实验：跑通 PWM 波形
+# F28335 第一个 ePWM 实验：用普中例程跑通 PWM
 
-> 目标：在普中 F28335 开发板上跑通 ePWM 输出，示波器看到 PWM 波形，改占空比能改变 LED 亮度/波形宽度。
-> 这是电机控制理论闭环的第 3、4 步（上板子 + 看波形），也是所有后续实验的基础。
+> 目标：用普中官方例程 Example16 跑通 ePWM 输出，理解 TBPRD / CMPA / AQCTLA 三个核心寄存器。
+> 这是电机控制理论闭环的第 3、4 步（上板子 + 看波形）。
 
-## 当前环境（已确认）
+## 环境确认（2026-12-01 已验证）
 
-- CCS 版本：6.1.3（安装在 `C:\ti\ccsv6`）
-- 仿真器：板载 XDS100（通过 FTDI 芯片，设备 ID `VID_0403&PID_A6D0`）
-- 串口：板载 CH340（插上后会出现一个 COM 口）
-- controlSUITE：尚未安装
-- **注意**：当前开发板未连接电脑，以下所有操作从"插上板子"开始
+- CCS 6.1.3（`C:\ti\ccsv6`），C2000 编译器齐全
+- XDS100 板载仿真器驱动 OK（Channel A/B 状态正常）
+- 普中例程：`E:\DSP8233x_ProjectExample\DSP2833x_Example\`（50 个完整实验）
+- 例程自带 ccxml：XDS100v1 + F28335，与硬件匹配
 
-## 步骤 0：硬件连接（先做这个）
+## 为什么选 Example16
 
-1. 开发板上电：用 USB 线连接开发板的 **仿真器 USB 口**（通常标注 XDS100 或 JTAG）到电脑
-2. 如果是普中开发板，可能有两个 USB 口：一个仿真器口、一个串口/供电口，按说明书都接上
-3. 打开开发板电源开关（如果有）
-4. 验收：设备管理器里出现 **TI XDS100 Channel A/B**（可能带黄色感叹号，正常）
+`Example16_DSP2833x_Epwm_updown_AQ` 是 ePWM 系列最合适的入门实验：
+- 增减计数模式（Up-Down Count）—— 产生对称 PWM，是 SPWM/SVPWM 的基础
+- TBPRD=15000 → 150MHz / (2 × 15000) = **5kHz PWM**
+- CMPA=7500 → **50% 占空比**
+- 中断里翻转 LED3（累计 5000 次中断翻一次）→ 不需要示波器也能看到程序在跑
 
-## 步骤 1：装 XDS100 驱动
+配套前置/后续实验（需要时回看）：
+- Example14：ePWM 定时中断（理解中断机制）
+- Example15：增计数模式 ePWM（更简单）
+- Example17：死区配置（做 H 桥时必须）
+- Example19：ePWM 控制直流电机（PWM → 实际转速）
 
-插上板子后如果 XDS100 带黄色感叹号（或状态 Unknown）：
+## 实验步骤
 
-1. 右键"此电脑" → 管理 → 设备管理器
-2. 找到带感叹号的 `TI XDS100 Channel A` / `Channel B`
-3. 右键 → 更新驱动程序 → "浏览我的计算机以查找驱动程序软件"
-4. 浏览到：`C:\ti\ccsv6\ccs_base\emulation\drivers\ftdi_drivers\2.08.30\drv`
-5. 勾选"包括子文件夹"，下一步，完成
-6. **验收**：设备管理器里 XDS100 不再有感叹号，Channel A/B 状态正常
+### 第 1 步：复制工程到 CCS 工作区
 
-> 如果上面路径找不到驱动，用普中开发板配套光盘/资料里的 XDS100 驱动，那份是针对板子验证过的。
-> 驱动装不上时先看 Windows 是否开了驱动签名强制（win10/11 有时需要临时禁用）。
+不要直接改 E 盘原始例程，复制一份到工作区：
 
-## 步骤 2：装 controlSUITE（获取官方例程）
+1. 打开 Windows 文件管理器，进入 `E:\DSP8233x_ProjectExample\DSP2833x_Example\`
+2. 复制整个 `Example16_DSP2833x_Epwm_updown_AQ` 文件夹
+3. 粘贴到 `C:\Users\Hongmin\ccs_workspace\`
+4. 把复制后的文件夹重命名为 `F28335_ePWM_16`（可选，避免长名字）
 
-1. 下载：TI 官网搜索 `controlSUITE`，或直接用这个链接：
-   `https://www.ti.com/tool/CONTROLSUITE`
-2. 安装到默认路径 `C:\ti\controlSUITE`
-3. 例程路径（装好后）：
-   `C:\ti\controlSUITE\device_support\f2833x\v142\DSP2833x_examples\`
-4. 本实验用这个例程：`epwm_updown_aq`（增减计数 + 动作限定，最适合入门）
-5. **验收**：能找到 `DSP2833x_examples\epwm_updown_aq` 文件夹
+> 路径不要有中文。原路径没中文，但复制到工作区更干净。
 
-> 替代方案：普中开发板配套资料里通常自带 ePWM 例程（针对板子引脚配置好了），可以直接用那个，跳过 controlSUITE。
-> 建议两个都留着：官方例程学原理，普中例程对引脚。
+### 第 2 步：启动 CCS 并导入工程
 
-## 步骤 3：建目标配置文件（.ccxml）
+1. 启动 CCS 6.1.3
+2. Workspace Launcher 弹出时，Browse 选 `C:\Users\Hongmin\ccs_workspace`，点 OK
+3. 菜单 `File` → `Import` → `General` → `Existing Projects into Workspace`
+4. 点 Browse，选 `C:\Users\Hongmin\ccs_workspace\F28335_ePWM_16`
+5. CCS 扫描到工程后勾选它，**不要**勾选 "Copy projects into workspace"
+6. 点 Finish
 
-1. 打开 CCS，选一个工作区目录（如 `C:\Users\Hongmin\ccs_workspace`，**路径不要有中文**）
-2. 菜单 `File` → `New` → `Target Configuration File`
-3. 文件名填 `F28335_XDS100.ccxml`，Finish
-4. 配置界面里：
-   - Connection 选 `Texas Instruments XDS100USB Emulator`
-   - Board or Device 选 `TMS320F28335`
-5. 点右上角 `Save`
-6. 点 `Test Connection` 测试
-7. **验收**：Test Connection 显示成功（Success），能看到 `C28xx: GEL: ...` 之类的输出
+### 第 3 步：验证目标配置
 
-> Test Connection 失败最常见原因：驱动没装好 / 板子没上电 / USB 线是只能充电的便宜线。
+1. 左侧 Project Explorer 展开工程 → `targetConfigs` → `TMS320F28335.ccxml`
+2. 双击打开，确认 Connection 是 XDS100v1，Device 是 TMS320F28335
+3. 点 `Test Connection`，Console 显示 Success 即可
 
-## 步骤 4：导入并编译例程
+### 第 4 步：编译
 
-1. `Project` → `Import CCS Project`
-2. Browse 选到：`C:\ti\controlSUITE\device_support\f2833x\v142\DSP2833x_examples\epwm_updown_aq`
-3. 勾选 `Copy projects into workspace`（避免改坏原始例程）
-4. Finish
-5. 左侧 Project Explorer 里右键工程 → `Build Project`（或按 Ctrl+B）
-6. **验收**：Console 里显示 `Build Finished`，0 errors
+1. 右键工程 → `Build Project`（Ctrl+B）
+2. Console 显示 `Build Finished`，0 errors
 
-> 编译报"缺少头文件"：工程属性 → Build → C/C++ General → Paths and Symbols → Include 里添加
-> `C:\ti\controlSUITE\device_support\f2833x\v142\DSP2833x_headers\include`
-> 和 `C:\ti\controlSUITE\device_support\f2833x\v142\DSP2833x_common\include`
+> 如果 Debug 目录有旧编译产物导致怪错，先 `Project` → `Clean` 再 Build。
 
-## 步骤 5：连接目标并加载程序
+### 第 5 步：下载运行
 
-1. 点工具栏的 `Debug` 按钮（小虫子图标），CCS 会切换到 Debug 视图并连接目标
-2. `Run` → `Connect Target`（如果没自动连上）
-3. `Run` → `Load` → `Load Program`，选工程 `Debug` 目录下的 `.out` 文件
-4. 加载完成后，点 `Run`（F8）让程序跑起来
-5. **验收**：程序进入运行状态（CCS 显示 Running）
+1. 确认板子通电、仿真器 USB 已连接
+2. 点 Debug 按钮（小虫子，或 F11），CCS 自动连接并加载 `.out`
+3. 点 Run（F8）
+4. **观察 LED3**：每隔约 1 秒翻转一次，说明程序在跑、中断正常
 
-> RAM 调试用 `28335_RAM_lnk.cmd`，程序掉电丢失但下载快，适合学习阶段。
-> Flash 烧录用 `F28335.cmd`，掉电不丢失，但下载慢，后面再说。
+### 第 6 步：看波形
 
-## 步骤 6：看波形（最关键的一步）
+1. ePWM1A 输出在 **GPIO0**（EPWM1A 的默认复用引脚）
+2. 示波器探头接 GPIO0，地线接 GND
+3. 应看到 5kHz、50% 占空比方波
+4. 改 `User/main.c` 里 `EPwm1A_SetCompare(7500)` 的值：
+   - 改成 1500 → 占空比约 20%
+   - 改成 12000 → 占空比约 80%
+   重新编译下载，波形占空比跟着变
 
-1. 用示波器探头接开发板引出的 ePWM 引脚（F28335 的 ePWM1A 是 GPIO0，查开发板原理图确认测试点）
-2. 探头地线接板子 GND
-3. 示波器调到你算的频率（例程通常 10kHz 或 1kHz，看 TBPRD 值反推）
-4. **验收**：看到稳定的方波/三角波；改代码里的 `CMPA` 比较值重新编译下载，占空比跟着变
+> 没示波器：用万用表测 GPIO0 电压，50% 占空比时约 1.65V（3.3V 的一半）；
+> 改 CMPA 后电压变化也能验证 PWM 在输出。
 
-## 原理对照（做完实验回来读）
+## 代码对照（理解原理）
 
-- `TBPRD`（时基周期寄存器）决定频率
-- `CMPA`（比较寄存器）决定占空比
-- `AQCTL`（动作限定控制）决定计数到什么值时输出高/低/翻转
-- 增减计数模式（Up-Down Count）产生对称波形，是 SPWM/SVPWM 的基础
+打开 `User/main.c`：
 
-## 常见问题速查
+```c
+InitSysCtrl();              // 系统初始化：PLL → 150MHz，使能外设时钟
+InitPieCtrl();              // PIE 中断控制器初始化
+InitPieVectTable();         // 中断向量表初始化
+LED_Init();                 // LED 初始化
+TIM0_Init(150, 200000);     // CPU0 定时器，200ms（本实验未用到）
+EPWM1_Init(15000);          // ePWM1 初始化，周期 15000
+
+while(1) {
+    EPwm1A_SetCompare(7500); // 设置比较值 = 50% 占空比
+}
+```
+
+打开 `APP/epwm/epwm.c`，三个核心寄存器：
+
+| 寄存器 | 本例程值 | 作用 |
+|--------|---------|------|
+| `TBPRD` | 15000 | 决定频率：150MHz / (2 × 15000) = 5kHz（增减计数除2） |
+| `CMPA` | 7500 | 决定占空比：7500 / 15000 = 50% |
+| `AQCTLA` | ZRO=CLEAR, CAU=SET | 计数到 0 输出低，增计数到 CMPA 输出高 |
+
+**这就是 PWM 产生的全部秘密**：计数器反复增减，比较值决定何时翻转输出。
+后续学 SPWM 就是不断改 CMPA（按正弦表），学 SVPWM 就是同时改三相的 CMPA。
+
+## 练习（做完基础后自己试）
+
+1. 把 CMPA 改成 1500 和 12000，用万用表量 GPIO0 电压，验证与占空比成正比
+2. 把 TBPRD 改成 7500，看频率怎么变（应变成 10kHz）
+3. 读 `epwm.c` 里的中断函数，解释为什么 LED3 大约 1 秒翻转一次
+4. 对比 Example15（增计数）和 Example16（增减计数）的波形差异
+
+## 踩坑速查
 
 | 现象 | 原因 | 排查 |
 |------|------|------|
-| XDS100 黄色感叹号 | 驱动没装 | 步骤 1，或用普中配套驱动 |
-| Test Connection 失败 | 驱动/供电/USB 线 | 换数据线，确认板子通电 |
-| 编译报缺少头文件 | Include 路径没配 | 步骤 4 的备注 |
-| 断开仿真器后不跑 | 程序在 RAM 里 | 正常，学习阶段不用管 |
-| 看不到波形 | 引脚接错/频率太高 | 查原理图确认测试点，降 TBPRD 频率 |
+| Test Connection 失败 | 驱动/供电/USB 线 | 确认板子通电、换数据线 |
+| 编译报缺少头文件 | Include 路径 | 例程自带完整路径，一般不出；如出，检查 .cproject 的 Include Options |
+| 只有 LED 闪，量不到 PWM | 引脚接错 | GPIO0 = EPWM1A，查开发板原理图找测试点 |
+| 想烧录 Flash 掉电不丢 | 当前是 RAM 调试 | 参考 Example43_Flash_led，后面再说 |
+| 中文路径编译失败 | CCS 老版本问题 | 工作区路径不要有中文 |
+
+## 备用：我的最小工程
+
+`C:\Users\Hongmin\ccs_workspace\F28335_ePWM_min\` 是我写的不用任何库、纯寄存器操作的极简工程（源码已 push 到 `src/f28335_epwm_min.c`）。
+如果普中例程编译遇到奇怪问题，可以用它对照——只有 80 行，更容易定位问题。
